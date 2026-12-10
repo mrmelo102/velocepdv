@@ -1,0 +1,16 @@
+﻿{
+  "name": "VelocePDV - Sistema Comercial",
+  "short_name": "VelocePDV",
+  "description": "Sistema PDV estilo Supermercado e Gestão de Estoque Multi-Lojas",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#4f46e5",
+  "icons": [
+    {
+      "src": "https://cdn-icons-png.flaticon.com/512/3081/3081559.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

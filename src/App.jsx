@@ -1,4 +1,4 @@
-﻿import { useState, useEffect } from 'react';
+﻿import { useState, useEffect, useCallback } from 'react';
 import { supabase } from './lib/supabase';
 import { StoreProvider, useStore } from './contexts/StoreContext';
 import Sidebar from './components/layout/Sidebar';
@@ -26,7 +26,6 @@ function MainLayout() {
   const [teamUsers, setTeamUsers] = useState([]);
   const [exportingCsv, setExportingCsv] = useState(false);
 
-  // Define o plano da loja ('essencial' ou 'profissional') e o cargo do usuário ('admin' ou 'operador')
   const storePlan =
     currentStore?.plan_type || currentStore?.plan || 'profissional';
   const currentUserRole =
@@ -65,7 +64,6 @@ function MainLayout() {
         setTeamUsers([]);
       }
     } else {
-      // Inicializa com o proprietário atual como Admin
       const initialAdmin = [
         {
           id: 1,
@@ -78,6 +76,66 @@ function MainLayout() {
       setTeamUsers(initialAdmin);
     }
   }, [currentStore?.id, currentStore?.owner_name, userEmail]);
+
+  // SINCRONIZAÇÃO AUTOMÁTICA: Busca no Supabase as vendas feitas desde a abertura do turno
+  const syncTurnSales = useCallback(async () => {
+    if (!currentStore?.id || !registerSession?.isOpen || !registerSession?.openedAt) {
+      return;
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from('sales')
+        .select('payment_method, total_amount, total, created_at')
+        .eq('store_id', currentStore.id)
+        .gte('created_at', registerSession.openedAt);
+
+      if (error) throw error;
+
+      const totals = { Dinheiro: 0, PIX: 0, Cartao: 0 };
+
+      (data || []).forEach((sale) => {
+        const val = Number(sale.total_amount ?? sale.total ?? 0);
+        const method = String(sale.payment_method || '').toLowerCase();
+
+        if (method.includes('pix')) {
+          totals.PIX += val;
+        } else if (
+          method.includes('cart') ||
+          method.includes('créd') ||
+          method.includes('cred') ||
+          method.includes('déb') ||
+          method.includes('deb')
+        ) {
+          totals.Cartao += val;
+        } else {
+          totals.Dinheiro += val;
+        }
+      });
+
+      setRegisterSession((prev) => {
+        if (!prev || !prev.isOpen) return prev;
+        const updated = {
+          ...prev,
+          salesTotalByMethod: totals,
+        };
+        localStorage.setItem(
+          `veloce_cash_${currentStore.id}`,
+          JSON.stringify(updated)
+        );
+        return updated;
+      });
+    } catch (err) {
+      console.error('Erro ao sincronizar vendas do turno:', err);
+    }
+  }, [currentStore?.id, registerSession?.isOpen, registerSession?.openedAt]);
+
+  // Atualiza os valores automaticamente sempre que entrar na aba "caixa" ou voltar do PDV
+  useEffect(() => {
+    if (activeTab === 'caixa' && registerSession?.isOpen) {
+      syncTurnSales();
+    }
+  }, [activeTab, registerSession?.isOpen, syncTurnSales]);
 
   // Funções de manipulação do Turno de Caixa
   const handleOpenRegister = (newSession) => {
@@ -114,7 +172,6 @@ function MainLayout() {
         `veloce_cash_${currentStore.id}`,
         JSON.stringify(closedSummary)
       );
-      // Salva histórico de fechamentos
       const historyKey = `veloce_cash_history_${currentStore.id}`;
       const prevHistory = JSON.parse(localStorage.getItem(historyKey) || '[]');
       localStorage.setItem(
@@ -202,7 +259,6 @@ function MainLayout() {
     );
   }
 
-  // Bloqueio automático caso você suspenda o cliente no painel Admin
   if (!isSuperAdmin && currentStore && currentStore.plan_status === 'inactive') {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center p-6">
@@ -258,7 +314,6 @@ function MainLayout() {
             </span>
           ) : (
             <div className="flex items-center gap-2 flex-wrap">
-              {/* Botão Exportar Excel quando estiver no Histórico */}
               {activeTab === 'historico' && (
                 <>
                   {permissions.canExportReports ? (
@@ -287,7 +342,6 @@ function MainLayout() {
                 </>
               )}
 
-              {/* Atalho Rápido: Turno de Caixa (Abertura/Sangria/Fechamento) */}
               <button
                 type="button"
                 onClick={() => setActiveTab('caixa')}
@@ -305,7 +359,6 @@ function MainLayout() {
                 </span>
               </button>
 
-              {/* Atalho Rápido: Equipe & Multi-Acesso */}
               <button
                 type="button"
                 onClick={() => setActiveTab('equipe')}

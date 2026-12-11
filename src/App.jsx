@@ -1,4 +1,4 @@
-﻿import { useState, useEffect, useCallback } from 'react';
+﻿import { useState, useEffect, useMemo } from 'react';
 import { supabase } from './lib/supabase';
 import { StoreProvider, useStore } from './contexts/StoreContext';
 import Sidebar from './components/layout/Sidebar';
@@ -18,13 +18,12 @@ import TeamManagement from './modules/TeamManagement';
 import { Wallet, Users, FileSpreadsheet, Lock } from 'lucide-react';
 
 function MainLayout() {
-  const { currentStore, loading, userEmail, isSuperAdmin } = useStore();
+  const { currentStore, sales, loading, userEmail, isSuperAdmin } = useStore();
   const [activeTab, setActiveTab] = useState(null);
 
   // Estados do Turno de Caixa e Equipe vinculados à loja ativa
   const [registerSession, setRegisterSession] = useState(null);
   const [teamUsers, setTeamUsers] = useState([]);
-  const [exportingCsv, setExportingCsv] = useState(false);
 
   const storePlan =
     currentStore?.plan_type || currentStore?.plan || 'profissional';
@@ -77,25 +76,20 @@ function MainLayout() {
     }
   }, [currentStore?.id, currentStore?.owner_name, userEmail]);
 
-  // SINCRONIZAÇÃO AUTOMÁTICA: Busca no Supabase as vendas feitas desde a abertura do turno
-  const syncTurnSales = useCallback(async () => {
-    if (!currentStore?.id || !registerSession?.isOpen || !registerSession?.openedAt) {
-      return;
-    }
+  // CALCULA EM TEMPO REAL AS VENDAS DO TURNO A PARTIR DO STORECONTEXT (sales)
+  const liveRegisterSession = useMemo(() => {
+    if (!registerSession) return null;
+    if (!registerSession.isOpen) return registerSession;
 
-    try {
-      const { data, error } = await supabase
-        .from('sales')
-        .select('payment_method, total_amount, total, created_at')
-        .eq('store_id', currentStore.id)
-        .gte('created_at', registerSession.openedAt);
+    const openedTime = new Date(registerSession.openedAt).getTime();
+    const totals = { Dinheiro: 0, PIX: 0, Cartao: 0 };
 
-      if (error) throw error;
+    (sales || []).forEach((sale) => {
+      if (sale.status === 'canceled') return;
 
-      const totals = { Dinheiro: 0, PIX: 0, Cartao: 0 };
-
-      (data || []).forEach((sale) => {
-        const val = Number(sale.total_amount ?? sale.total ?? 0);
+      const saleTime = new Date(sale.created_at).getTime();
+      if (saleTime >= openedTime) {
+        const val = Number(sale.total || 0);
         const method = String(sale.payment_method || '').toLowerCase();
 
         if (method.includes('pix')) {
@@ -111,31 +105,14 @@ function MainLayout() {
         } else {
           totals.Dinheiro += val;
         }
-      });
+      }
+    });
 
-      setRegisterSession((prev) => {
-        if (!prev || !prev.isOpen) return prev;
-        const updated = {
-          ...prev,
-          salesTotalByMethod: totals,
-        };
-        localStorage.setItem(
-          `veloce_cash_${currentStore.id}`,
-          JSON.stringify(updated)
-        );
-        return updated;
-      });
-    } catch (err) {
-      console.error('Erro ao sincronizar vendas do turno:', err);
-    }
-  }, [currentStore?.id, registerSession?.isOpen, registerSession?.openedAt]);
-
-  // Atualiza os valores automaticamente sempre que entrar na aba "caixa" ou voltar do PDV
-  useEffect(() => {
-    if (activeTab === 'caixa' && registerSession?.isOpen) {
-      syncTurnSales();
-    }
-  }, [activeTab, registerSession?.isOpen, syncTurnSales]);
+    return {
+      ...registerSession,
+      salesTotalByMethod: totals,
+    };
+  }, [registerSession, sales]);
 
   // Funções de manipulação do Turno de Caixa
   const handleOpenRegister = (newSession) => {
@@ -204,40 +181,27 @@ function MainLayout() {
     }
   };
 
-  // Busca vendas da loja no Supabase e exporta para Excel (.CSV)
-  const handleExportStoreSales = async () => {
-    if (!currentStore?.id || !permissions.canExportReports) return;
-    setExportingCsv(true);
-    try {
-      const { data, error } = await supabase
-        .from('sales')
-        .select('*')
-        .eq('store_id', currentStore.id)
-        .order('created_at', { ascending: false });
+  // Exporta vendas reais do StoreContext para Excel (.CSV)
+  const handleExportStoreSales = () => {
+    if (!permissions.canExportReports) return;
 
-      if (error) throw error;
+    const validSales = (sales || []).filter((s) => s.status !== 'canceled');
+    const formattedSales = validSales.map((s) => ({
+      id: s.id?.toString().slice(0, 8),
+      createdAt: s.created_at,
+      operatorName: s.operator_email || userEmail,
+      paymentMethod: s.payment_method || 'Dinheiro',
+      items: s.items || [],
+      itemsCount: s.items_count || (Array.isArray(s.items) ? s.items.length : 1),
+      total: Number(s.total || 0),
+      totalCost: Number(s.total_cost || 0),
+    }));
 
-      const formattedSales = (data || []).map((s) => ({
-        id: s.id?.toString().slice(0, 8),
-        createdAt: s.created_at,
-        operatorName: s.operator_email || userEmail,
-        paymentMethod: s.payment_method || 'Dinheiro',
-        items: s.items || [],
-        itemsCount: s.items_count || (Array.isArray(s.items) ? s.items.length : 1),
-        total: s.total_amount ?? s.total ?? 0,
-        totalCost: s.total_cost ?? 0,
-      }));
-
-      exportSalesToExcel(
-        formattedSales,
-        currentStore.trade_name || 'VelocePDV',
-        permissions.canViewProfit
-      );
-    } catch (err) {
-      alert('Erro ao exportar relatório: ' + err.message);
-    } finally {
-      setExportingCsv(false);
-    }
+    exportSalesToExcel(
+      formattedSales,
+      currentStore?.trade_name || 'VelocePDV',
+      permissions.canViewProfit
+    );
   };
 
   const titles = {
@@ -319,14 +283,11 @@ function MainLayout() {
                   {permissions.canExportReports ? (
                     <button
                       type="button"
-                      disabled={exportingCsv}
                       onClick={handleExportStoreSales}
                       className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
                     >
                       <FileSpreadsheet className="w-4 h-4" />
-                      <span>
-                        {exportingCsv ? 'Exportando...' : 'Exportar Excel (.CSV)'}
-                      </span>
+                      <span>Exportar Excel (.CSV)</span>
                     </button>
                   ) : (
                     <button
@@ -348,14 +309,14 @@ function MainLayout() {
                 className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition cursor-pointer ${
                   activeTab === 'caixa'
                     ? 'bg-indigo-600 text-white border-indigo-600'
-                    : registerSession?.isOpen
+                    : liveRegisterSession?.isOpen
                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
                     : 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100'
                 }`}
               >
                 <Wallet className="w-4 h-4" />
                 <span>
-                  {registerSession?.isOpen ? 'Caixa Aberto' : 'Abrir Caixa'}
+                  {liveRegisterSession?.isOpen ? 'Caixa Aberto' : 'Abrir Caixa'}
                 </span>
               </button>
 
@@ -387,7 +348,7 @@ function MainLayout() {
             <>
               {activeTab === 'pdv' && (
                 <PdvCaixa
-                  registerSession={registerSession}
+                  registerSession={liveRegisterSession}
                   permissions={permissions}
                 />
               )}
@@ -403,7 +364,7 @@ function MainLayout() {
               {activeTab === 'caixa' && (
                 <div className="bg-slate-950 rounded-3xl p-6 text-slate-100">
                   <CashRegisterControl
-                    registerSession={registerSession}
+                    registerSession={liveRegisterSession}
                     onOpenRegister={handleOpenRegister}
                     onAddMovement={handleAddMovement}
                     onCloseRegister={handleCloseRegister}

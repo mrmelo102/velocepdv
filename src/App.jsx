@@ -15,11 +15,12 @@ import { getPermissions } from './modules/planConfig';
 import { exportSalesToExcel } from './modules/exportReports';
 import CashRegisterControl from './modules/CashRegisterControl';
 import TeamManagement from './modules/TeamManagement';
-import { Wallet, Users, FileSpreadsheet, Lock } from 'lucide-react';
+import { Wallet, Users, FileSpreadsheet, Lock, RefreshCw } from 'lucide-react';
 
 function MainLayout() {
-  const { currentStore, sales, loading, userEmail, isSuperAdmin } = useStore();
+  const { currentStore, sales, refreshData, loading, userEmail, isSuperAdmin } = useStore();
   const [activeTab, setActiveTab] = useState(null);
+  const [syncing, setSyncing] = useState(false);
 
   // Estados do Turno de Caixa e Equipe vinculados à loja ativa
   const [registerSession, setRegisterSession] = useState(null);
@@ -39,6 +40,13 @@ function MainLayout() {
       setActiveTab(isSuperAdmin ? 'admin-dashboard' : 'pdv');
     }
   }, [loading, isSuperAdmin]);
+
+  // Sempre que abrir a aba "caixa", força atualização das vendas do Supabase
+  useEffect(() => {
+    if (activeTab === 'caixa' && currentStore?.id && refreshData) {
+      refreshData();
+    }
+  }, [activeTab, currentStore?.id]);
 
   // Carrega dados do Caixa e da Equipe da loja selecionada
   useEffect(() => {
@@ -81,7 +89,8 @@ function MainLayout() {
     if (!registerSession) return null;
     if (!registerSession.isOpen) return registerSession;
 
-    const openedTime = new Date(registerSession.openedAt).getTime();
+    // Margem de 60 segundos para evitar diferença de relógio entre navegador e servidor
+    const openedTime = new Date(registerSession.openedAt).getTime() - 60000;
     const totals = { Dinheiro: 0, PIX: 0, Cartao: 0 };
 
     (sales || []).forEach((sale) => {
@@ -113,6 +122,13 @@ function MainLayout() {
       salesTotalByMethod: totals,
     };
   }, [registerSession, sales]);
+
+  const handleManualSync = async () => {
+    if (!refreshData) return;
+    setSyncing(true);
+    await refreshData();
+    setTimeout(() => setSyncing(false), 400);
+  };
 
   // Funções de manipulação do Turno de Caixa
   const handleOpenRegister = (newSession) => {
@@ -187,14 +203,14 @@ function MainLayout() {
 
     const validSales = (sales || []).filter((s) => s.status !== 'canceled');
     const formattedSales = validSales.map((s) => ({
-      id: s.id?.toString().slice(0, 8),
+      id: s.code || s.id?.toString().slice(0, 8),
       createdAt: s.created_at,
-      operatorName: s.operator_email || userEmail,
+      operatorName: userEmail,
       paymentMethod: s.payment_method || 'Dinheiro',
-      items: s.items || [],
-      itemsCount: s.items_count || (Array.isArray(s.items) ? s.items.length : 1),
+      items: [],
+      itemsCount: 1,
       total: Number(s.total || 0),
-      totalCost: Number(s.total_cost || 0),
+      totalCost: 0,
     }));
 
     exportSalesToExcel(
@@ -278,6 +294,17 @@ function MainLayout() {
             </span>
           ) : (
             <div className="flex items-center gap-2 flex-wrap">
+              {activeTab === 'caixa' && (
+                <button
+                  type="button"
+                  onClick={handleManualSync}
+                  className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                  <span>Atualizar Valores</span>
+                </button>
+              )}
+
               {activeTab === 'historico' && (
                 <>
                   {permissions.canExportReports ? (
